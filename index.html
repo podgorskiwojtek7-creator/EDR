@@ -1380,6 +1380,7 @@
         let cloudWrite = null;
         const loginBtn = document.querySelector('#login-form [type="submit"]');
         const loginBtnText = loginBtn.textContent;
+        let cloudReady = false;
 
         function pushCloud() {
             if (!cloudWrite) return;
@@ -1416,7 +1417,7 @@
             }
             cloudWrite = null;
             loginBtn.disabled = false;
-            loginBtn.textContent = 'Zaloguj (BEZ SYNCHRONIZACJI)';
+            loginBtn.textContent = cloudReady ? loginBtnText : 'Zaloguj (BEZ SYNCHRONIZACJI)';
             const msg = isAuthNotConfigured
                 ? 'Włącz Authentication → Anonymous w konsoli Firebase (projekt edr-rp).'
                 : 'Brak połączenia z chmurą: ' + (err.code || err.message);
@@ -1424,8 +1425,14 @@
         }
 
         async function startCloud() {
-            loginBtn.disabled = true;
-            loginBtn.textContent = 'Łączenie z chmurą...';
+            loginBtn.disabled = false;
+            loginBtn.textContent = loginBtnText;
+            const timeoutId = setTimeout(() => {
+                if (!cloudReady) {
+                    showToast('Chmura łączy się w tle (wolniejsza sieć).', 'warning');
+                }
+            }, 4000);
+
             try {
                 const base = 'https://www.gstatic.com/firebasejs/11.6.1/';
                 const [{ initializeApp }, { getAuth, signInAnonymously }, { getFirestore, doc, setDoc, onSnapshot }] = await Promise.all(
@@ -1443,6 +1450,8 @@
                 const ref = doc(getFirestore(app), 'artifacts', 'default-app-id', 'public', 'data', 'edr_state', 'shared');
                 const write = () => setDoc(ref, { updatedAt: Date.now(), payload: JSON.stringify(appState) });
                 onSnapshot(ref, snap => {
+                    clearTimeout(timeoutId);
+                    cloudReady = true;
                     if (snap.metadata.hasPendingWrites) return;
                     if (snap.exists()) applyRemote(snap.data().payload);
                     else if (snap.metadata.fromCache) return;
@@ -1450,8 +1459,12 @@
                     if (!snap.exists()) pushCloud();
                     loginBtn.disabled = false;
                     loginBtn.textContent = loginBtnText;
-                }, cloudFailed);
+                }, err => {
+                    clearTimeout(timeoutId);
+                    cloudFailed(err);
+                });
             } catch (err) {
+                clearTimeout(timeoutId);
                 cloudFailed(err);
             }
         }
