@@ -578,7 +578,6 @@
             const type = ['osobowy', 'pospieszny', 'towarowy'].includes(serviceType) ? serviceType : 'osobowy';
             const stationRules = appState.stopRules[stationName] || {};
             const rule = stationRules[type] || { type: type === 'osobowy' ? 'PH' : '-', duration: 0 };
-            // PT jest nadawane wyłącznie automatycznie przy skomunikowaniu — w regułach admina zostaje PH lub przelot (-)
             const normalizedType = rule.type === 'PH' ? 'PH' : '-';
             const duration = normalizedType === '-' ? 0 : Math.max(0, Number(rule.duration || 0));
             return { type: normalizedType, duration };
@@ -597,7 +596,6 @@
                     const otherArr = timeToMinutes(otherStop.arrival);
                     const otherDep = timeToMinutes(otherStop.departure);
                     const refTime = Math.max(otherArr, otherDep);
-                    // Jeśli inny pociąg przyjeżdża / kończy obsługę na tym posterunku w oknie skomunikowania (do 15 min po przyjeździe)
                     if (refTime >= arrMin && refTime - arrMin <= 15 && refTime > depMin) {
                         const wait = refTime - depMin;
                         if (wait > maxWait) {
@@ -773,6 +771,15 @@
                             <button type="button" onclick="openTrainRjModal('${train.id}')" class="text-left hover:underline focus:outline-none" title="Kliknij, aby zobaczyć cały rozkład">
                                 <span class="text-blue-400 hover:text-blue-300 font-bold">${train.category} ${train.number}</span>
                                 <span class="text-[10px] text-swdr-muted">(${train.serviceType || 'osobowy'})</span>
+                            </button>
+                        </td>
+                        <td class="py-2 px-2 text-center font-mono text-slate-200">${stop.arrival || '—'}</td>
+                        <td class="py-2 px-2 text-center font-mono" title="${stop.ptReason || ''}">${idx === 0 ? 'START' : (stop.stopType === '-' ? 'przelot' : `${stop.stopType} ${stop.duration}'`)}${stop.autoPt ? ' <span class="text-swdr-amber">[AUTO]</span>' : ''}</td>
+                        <td class="py-2 px-2 text-center font-mono text-swdr-green font-bold">${stop.departure || '—'}</td>
+                        <td class="py-2 px-2 text-center font-mono ${delayCls}">${delay > 0 ? `+${delay}` : '0'}</td>
+                        <td class="py-2 px-2 text-center">
+                            <input type="text" id="act-dep-${train.id}-${idx}" value="${stop.actualDeparture || ''}" placeholder="HH:MM" class="w-16 bg-swdr-bg border border-swdr-border text-white font-mono text-[11px] px-1.5 py-0.5 text-center outline-none focus:border-swdr-blue">
+                        </td>
                         <td class="py-2 px-3 text-right space-x-1 whitespace-nowrap">
                             <button type="button" onclick="setNowActualDep('${train.id}', ${idx})" class="px-2 py-1 bg-swdr-surface border border-swdr-border text-[10px] font-mono text-slate-200">TERAZ</button>
                             <button type="button" onclick="saveActualDep('${train.id}', ${idx})" class="px-2 py-1 bg-swdr-blue text-white text-[10px] font-semibold uppercase">Odj.</button>
@@ -1370,7 +1377,7 @@
             messagingSenderId: "951922406692",
             appId: "1:951922406692:web:0263f3913ba7fe01a86fb1"
         };
-        let cloudWrite = null; // ustawiane dopiero po pobraniu danych z chmury
+        let cloudWrite = null;
         const loginBtn = document.querySelector('#login-form [type="submit"]');
         const loginBtnText = loginBtn.textContent;
 
@@ -1390,7 +1397,6 @@
             if (!currentUser) { populateStationSelects(); return; }
             currentUser = appState.users.find(u => u.login === currentUser.login) || null;
             if (!currentUser) { logout(); return; }
-            // zachowaj to, co użytkownik właśnie wpisuje
             const typed = [...document.querySelectorAll('#app-shell input[id], #app-shell select[id]')]
                 .filter(el => el.type !== 'checkbox' && (el.tagName === 'SELECT' || el.value !== el.defaultValue))
                 .map(el => [el.id, el.value]);
@@ -1404,11 +1410,17 @@
         }
 
         function cloudFailed(err) {
-            console.error(err);
+            const isAuthNotConfigured = err && err.code === 'auth/configuration-not-found';
+            if (!isAuthNotConfigured) {
+                console.error(err);
+            }
             cloudWrite = null;
             loginBtn.disabled = false;
             loginBtn.textContent = 'Zaloguj (BEZ SYNCHRONIZACJI)';
-            showToast('Brak połączenia z chmurą: ' + (err.code || err.message), 'error');
+            const msg = isAuthNotConfigured
+                ? 'Włącz Authentication → Anonymous w konsoli Firebase (projekt edr-rp).'
+                : 'Brak połączenia z chmurą: ' + (err.code || err.message);
+            showToast(msg, 'error');
         }
 
         async function startCloud() {
@@ -1419,7 +1431,15 @@
                 const [{ initializeApp }, { getAuth, signInAnonymously }, { getFirestore, doc, setDoc, onSnapshot }] = await Promise.all(
                     ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map(f => import(base + f)));
                 const app = initializeApp(firebaseConfig);
-                await signInAnonymously(getAuth(app));
+                try {
+                    await signInAnonymously(getAuth(app));
+                } catch (authErr) {
+                    if (authErr && authErr.code === 'auth/configuration-not-found') {
+                        console.warn('Firebase Auth (Anonymous) nie jest włączony w projekcie edr-rp. Próba połączenia z Firestore bez uwierzytelnienia...');
+                    } else {
+                        throw authErr;
+                    }
+                }
                 const ref = doc(getFirestore(app), 'artifacts', 'default-app-id', 'public', 'data', 'edr_state', 'shared');
                 const write = () => setDoc(ref, { updatedAt: Date.now(), payload: JSON.stringify(appState) });
                 onSnapshot(ref, snap => {
