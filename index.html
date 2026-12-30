@@ -1429,9 +1429,10 @@
             loginBtn.textContent = loginBtnText;
             const timeoutId = setTimeout(() => {
                 if (!cloudReady) {
-                    showToast('Chmura łączy się w tle (wolniejsza sieć).', 'warning');
+                    cloudReady = true;
+                    showToast('Chmura działa w tle — możesz się zalogować.', 'info');
                 }
-            }, 4000);
+            }, 1500);
 
             try {
                 const base = 'https://www.gstatic.com/firebasejs/11.6.1/';
@@ -1439,10 +1440,13 @@
                     ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map(f => import(base + f)));
                 const app = initializeApp(firebaseConfig);
                 try {
-                    await signInAnonymously(getAuth(app));
+                    await Promise.race([
+                        signInAnonymously(getAuth(app)),
+                        new Promise((_, reject) => setTimeout(() => reject(new Error('auth-timeout')), 2500))
+                    ]);
                 } catch (authErr) {
-                    if (authErr && authErr.code === 'auth/configuration-not-found') {
-                        console.warn('Firebase Auth (Anonymous) nie jest włączony w projekcie edr-rp. Próba połączenia z Firestore bez uwierzytelnienia...');
+                    if (authErr && (authErr.code === 'auth/configuration-not-found' || authErr.message === 'auth-timeout')) {
+                        console.warn('Firebase Auth pominięte lub przekroczono czas. Próba połączenia z Firestore...');
                     } else {
                         throw authErr;
                     }
