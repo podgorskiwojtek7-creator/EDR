@@ -773,12 +773,12 @@
                                 <span class="text-[10px] text-swdr-muted">(${train.serviceType || 'osobowy'})</span>
                             </button>
                         </td>
-                        <td class="py-2 px-2 text-center font-mono text-slate-200">${stop.arrival || '—'}</td>
+                        <td class="py-2 px-2 text-center font-mono text-slate-200">${stop.arrival}</td>
                         <td class="py-2 px-2 text-center font-mono" title="${stop.ptReason || ''}">${idx === 0 ? 'START' : (stop.stopType === '-' ? 'przelot' : `${stop.stopType} ${stop.duration}'`)}${stop.autoPt ? ' <span class="text-swdr-amber">[AUTO]</span>' : ''}</td>
-                        <td class="py-2 px-2 text-center font-mono text-swdr-green font-bold">${stop.departure || '—'}</td>
+                        <td class="py-2 px-2 text-center font-mono text-swdr-green font-bold">${stop.departure}</td>
                         <td class="py-2 px-2 text-center font-mono ${delayCls}">${delay > 0 ? `+${delay}` : '0'}</td>
-                        <td class="py-2 px-2 text-center">
-                            <input type="text" id="act-dep-${train.id}-${idx}" value="${stop.actualDeparture || ''}" placeholder="HH:MM" class="w-16 bg-swdr-bg border border-swdr-border text-white font-mono text-[11px] px-1.5 py-0.5 text-center outline-none focus:border-swdr-blue">
+                        <td class="py-2 px-2 text-center font-mono">
+                            <input id="act-dep-${train.id}-${idx}" type="time" value="${stop.actualDeparture || ''}" class="w-24 bg-swdr-bg border border-swdr-border text-white text-xs px-1.5 py-1 outline-none">
                         </td>
                         <td class="py-2 px-3 text-right space-x-1 whitespace-nowrap">
                             <button type="button" onclick="setNowActualDep('${train.id}', ${idx})" class="px-2 py-1 bg-swdr-surface border border-swdr-border text-[10px] font-mono text-slate-200">TERAZ</button>
@@ -1278,6 +1278,7 @@
                 return;
             }
             currentUser = user;
+            if (user.role === 'admin') loginCloudAdmin(password);
             currentDrStation = user.station || appState.stations[0]?.name || 'Bydgoszcz Główna';
             document.getElementById('login-screen').classList.add('hidden');
             document.getElementById('app-shell').classList.remove('hidden');
@@ -1377,23 +1378,29 @@
             messagingSenderId: "951922406692",
             appId: "1:951922406692:web:0263f3913ba7fe01a86fb1"
         };
+        const ADMIN_EMAIL = "podgorskiwojtek7@gmail.com";
         let cloudWrite = null;
+        let fbAuth = null;
+        let fbDb = null;
+        let fbRef = null;
+        let fbMod = null;
         const loginBtn = document.querySelector('#login-form [type="submit"]');
         const loginBtnText = loginBtn.textContent;
-        let cloudReady = false;
 
         function pushCloud() {
             if (!cloudWrite) return;
             cloudWrite().catch(err => {
                 console.error(err);
-                showToast('Nie udało się zapisać w chmurze.', 'error');
+                showToast('Brak uprawnień do zapisu w chmurze (tylko konto admina).', 'error');
             });
         }
 
         function applyRemote(payload) {
             const oldCount = (appState.messages || []).length;
+            const localUsers = appState.users;
             localStorage.setItem(STORAGE_KEY, payload);
             appState = loadState();
+            appState.users = localUsers;
             ensureStopRules();
             if (!currentUser) { populateStationSelects(); return; }
             currentUser = appState.users.find(u => u.login === currentUser.login) || null;
@@ -1407,68 +1414,63 @@
                 if (el && (el.tagName !== 'SELECT' || [...el.options].some(o => o.value === value))) el.value = value;
             });
             const last = appState.messages[appState.messages.length - 1];
-            if (appState.messages.length > oldCount && last.toStation === currentDrStation) playTone('receive');
+            if (appState.messages.length > oldCount && last && last.toStation === currentDrStation) playTone('receive');
         }
 
         function cloudFailed(err) {
-            const isAuthNotConfigured = err && err.code === 'auth/configuration-not-found';
-            if (!isAuthNotConfigured) {
-                console.error(err);
-            }
+            console.error(err);
             cloudWrite = null;
             loginBtn.disabled = false;
-            loginBtn.textContent = cloudReady ? loginBtnText : 'Zaloguj (BEZ SYNCHRONIZACJI)';
-            const msg = isAuthNotConfigured
-                ? 'Włącz Authentication → Anonymous w konsoli Firebase (projekt edr-rp).'
-                : 'Brak połączenia z chmurą: ' + (err.code || err.message);
-            showToast(msg, 'error');
+            loginBtn.textContent = 'Zaloguj (BEZ SYNCHRONIZACJI)';
+            showToast('Brak połączenia z chmurą: ' + (err.code || err.message), 'error');
+        }
+
+        async function loginCloudAdmin(password) {
+            if (!fbAuth || !fbMod) return;
+            try {
+                await fbMod.signInWithEmailAndPassword(fbAuth, ADMIN_EMAIL, password);
+            } catch (err) {
+                console.warn('Logowanie e-mail do Firebase nieudane:', err.code || err.message);
+            }
         }
 
         async function startCloud() {
-            loginBtn.disabled = false;
-            loginBtn.textContent = loginBtnText;
-            const timeoutId = setTimeout(() => {
-                if (!cloudReady) {
-                    cloudReady = true;
-                    showToast('Chmura działa w tle — możesz się zalogować.', 'info');
-                }
-            }, 1500);
-
+            loginBtn.disabled = true;
+            loginBtn.textContent = 'Łączenie z chmurą...';
             try {
                 const base = 'https://www.gstatic.com/firebasejs/11.6.1/';
-                const [{ initializeApp }, { getAuth, signInAnonymously }, { getFirestore, doc, setDoc, onSnapshot }] = await Promise.all(
+                const [appMod, authMod, fsMod] = await Promise.all(
                     ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map(f => import(base + f)));
-                const app = initializeApp(firebaseConfig);
-                try {
-                    await Promise.race([
-                        signInAnonymously(getAuth(app)),
-                        new Promise((_, reject) => setTimeout(() => reject(new Error('auth-timeout')), 2500))
-                    ]);
-                } catch (authErr) {
-                    if (authErr && (authErr.code === 'auth/configuration-not-found' || authErr.message === 'auth-timeout')) {
-                        console.warn('Firebase Auth pominięte lub przekroczono czas. Próba połączenia z Firestore...');
-                    } else {
-                        throw authErr;
-                    }
+                fbMod = { ...authMod, ...fsMod };
+                const app = appMod.initializeApp(firebaseConfig);
+                fbAuth = authMod.getAuth(app);
+                fbDb = fsMod.getFirestore(app);
+                fbRef = fsMod.doc(fbDb, 'artifacts', 'default-app-id', 'public', 'data', 'edr_state', 'shared');
+
+                if (!fbAuth.currentUser) {
+                    await authMod.signInAnonymously(fbAuth);
                 }
-                const ref = doc(getFirestore(app), 'artifacts', 'default-app-id', 'public', 'data', 'edr_state', 'shared');
-                const write = () => setDoc(ref, { updatedAt: Date.now(), payload: JSON.stringify(appState) });
-                onSnapshot(ref, snap => {
-                    clearTimeout(timeoutId);
-                    cloudReady = true;
+
+                const write = () => {
+                    const safeState = {
+                        stations: appState.stations,
+                        tracks: appState.tracks,
+                        trains: appState.trains,
+                        stopRules: appState.stopRules,
+                        messages: appState.messages
+                    };
+                    return fsMod.setDoc(fbRef, { updatedAt: Date.now(), payload: JSON.stringify(safeState) });
+                };
+
+                fsMod.onSnapshot(fbRef, snap => {
                     if (snap.metadata.hasPendingWrites) return;
                     if (snap.exists()) applyRemote(snap.data().payload);
                     else if (snap.metadata.fromCache) return;
                     cloudWrite = write;
-                    if (!snap.exists()) pushCloud();
                     loginBtn.disabled = false;
                     loginBtn.textContent = loginBtnText;
-                }, err => {
-                    clearTimeout(timeoutId);
-                    cloudFailed(err);
-                });
+                }, cloudFailed);
             } catch (err) {
-                clearTimeout(timeoutId);
                 cloudFailed(err);
             }
         }
