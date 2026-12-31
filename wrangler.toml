@@ -1,0 +1,16 @@
+name = "edr"
+main = "src/worker.js"
+compatibility_date = "2025-04-01"
+
+# Pliki statyczne (strona) z folderu public/
+[assets]
+directory = "./public"
+
+# Obiekt Durable Object trzymający stan aplikacji
+[[durable_objects.bindings]]
+name = "EDR_STATE"
+class_name = "EdrState"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["EdrState"]
