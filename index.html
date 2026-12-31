@@ -8,6 +8,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/10.7.1/firebase-firestore-compat.js"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -472,6 +475,10 @@
             try {
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
                 renderAllViews();
+                if (!cloudWrite) {
+                    showToast('Brak połączenia z serwerem - zmiana NIE została zapisana na serwerze.', 'error');
+                    return;
+                }
                 pushCloud();
             } catch (err) {
                 console.error(err);
@@ -1391,16 +1398,14 @@
             if (!cloudWrite) return;
             cloudWrite().catch(err => {
                 console.error(err);
-                showToast('Brak uprawnień do zapisu w chmurze (tylko konto admina).', 'error');
+                showToast('Zapis na serwerze nie powiódł się - zmiana nie jest zapisana centralnie.', 'error');
             });
         }
 
         function applyRemote(payload) {
             const oldCount = (appState.messages || []).length;
-            const localUsers = appState.users;
             localStorage.setItem(STORAGE_KEY, payload);
             appState = loadState();
-            appState.users = localUsers;
             ensureStopRules();
             if (!currentUser) { populateStationSelects(); return; }
             currentUser = appState.users.find(u => u.login === currentUser.login) || null;
@@ -1426,9 +1431,9 @@
         }
 
         async function loginCloudAdmin(password) {
-            if (!fbAuth || !fbMod) return;
+            if (!fbAuth) return;
             try {
-                await fbMod.signInWithEmailAndPassword(fbAuth, ADMIN_EMAIL, password);
+                await fbAuth.signInWithEmailAndPassword(ADMIN_EMAIL, password);
             } catch (err) {
                 console.warn('Logowanie e-mail do Firebase nieudane:', err.code || err.message);
             }
@@ -1438,33 +1443,33 @@
             loginBtn.disabled = true;
             loginBtn.textContent = 'Łączenie z chmurą...';
             try {
-                const base = 'https://www.gstatic.com/firebasejs/11.6.1/';
-                const [appMod, authMod, fsMod] = await Promise.all(
-                    ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map(f => import(base + f)));
-                fbMod = { ...authMod, ...fsMod };
-                const app = appMod.initializeApp(firebaseConfig);
-                fbAuth = authMod.getAuth(app);
-                fbDb = fsMod.getFirestore(app);
-                fbRef = fsMod.doc(fbDb, 'artifacts', 'default-app-id', 'public', 'data', 'edr_state', 'shared');
+                if (typeof firebase === 'undefined') throw new Error('Nie załadowano biblioteki Firebase');
+                const app = firebase.initializeApp(firebaseConfig);
+                fbAuth = firebase.auth(app);
+                fbDb = firebase.firestore(app);
+                fbRef = fbDb.collection('artifacts').doc('default-app-id')
+                    .collection('public').doc('data')
+                    .collection('edr_state').doc('shared');
 
                 if (!fbAuth.currentUser) {
-                    await authMod.signInAnonymously(fbAuth);
+                    await fbAuth.signInAnonymously();
                 }
 
                 const write = () => {
                     const safeState = {
+                        users: appState.users,
                         stations: appState.stations,
                         tracks: appState.tracks,
                         trains: appState.trains,
                         stopRules: appState.stopRules,
                         messages: appState.messages
                     };
-                    return fsMod.setDoc(fbRef, { updatedAt: Date.now(), payload: JSON.stringify(safeState) });
+                    return fbRef.set({ updatedAt: Date.now(), payload: JSON.stringify(safeState) });
                 };
 
-                fsMod.onSnapshot(fbRef, snap => {
+                fbRef.onSnapshot(snap => {
                     if (snap.metadata.hasPendingWrites) return;
-                    if (snap.exists()) applyRemote(snap.data().payload);
+                    if (snap.exists) applyRemote(snap.data().payload);
                     else if (snap.metadata.fromCache) return;
                     cloudWrite = write;
                     loginBtn.disabled = false;
